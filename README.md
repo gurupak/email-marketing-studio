@@ -4,7 +4,7 @@ An email studio built with [Claude Code](https://claude.com/claude-code) for **P
 
 The first campaign launches **Pit Stop Maintenance**, a new Maintenance service that dealers can offer to car buyers.
 
-> **Practice only.** This studio drafts and previews email. It never sends to real people. The waitlist is made up, Resend runs in practice mode, and a guard blocks sends to anyone other than test addresses and your own email.
+> **Practice only.** This studio drafts and previews email. It never sends to real people. The waitlist is made up, Resend runs in practice mode, and guards block sends to anyone other than `@example.com` and `@resend.dev` test addresses.
 
 ## What's inside
 
@@ -13,11 +13,14 @@ The first campaign launches **Pit Stop Maintenance**, a new Maintenance service 
 | `CLAUDE.md` | The studio's rules: plain English, no sending to real people, ask before deleting. |
 | `brand/voice.md` | PROCARMA's voice, words to use and avoid, and claims we must never make. |
 | `campaigns/pit-stop-maintenance/` | The launch plan, 4 emails, and a version of each email for every lead group. |
+| `campaigns/pit-stop-onboarding/` | Emails for stores that have subscribed. |
 | `leads/` | A made-up practice waitlist (`leads.csv`) and the rules for it. All addresses are `@example.com`. |
 | `notes/` | Research and decisions, like which Claude Code skills to trust. |
 | `.claude/rules/emails.md` | Rules every email file must follow: subject length, links, shared wording and footer. |
 | `.claude/skills/personalize/` | A skill that writes one version of each email per lead group. |
 | `.claude/hooks/send-guard.mjs` | The send guard (see below). |
+| `.claude/hooks/check-email.mjs` | The email check (see below). |
+| `practice-server.yaml` | The practice server's allowlist: the only addresses it accepts. |
 | `.mcp.json` | Connects Claude Code to Resend in practice mode. |
 
 ## The Pit Stop Maintenance campaign
@@ -33,7 +36,7 @@ Each email also has a version for each of the three lead groups: **The Deal Desk
 
 ## Getting started
 
-You need [Claude Code](https://claude.com/claude-code) and [Node.js](https://nodejs.org) 18 or newer.
+You need [Claude Code](https://claude.com/claude-code), [Node.js](https://nodejs.org) 18 or newer, and [uv](https://docs.astral.sh/uv/).
 
 1. **Clone the repo.**
 
@@ -42,25 +45,21 @@ You need [Claude Code](https://claude.com/claude-code) and [Node.js](https://nod
    cd email-marketing-studio
    ```
 
-2. **Add your own email for the send guard.** Create `.claude/settings.local.json`:
+2. **Install Maillab.** The send guard and the email check use it:
 
-   ```json
-   {
-     "env": {
-       "MY_EMAIL": "you@example.com"
-     }
-   }
+   ```bash
+   uv tool install git+https://github.com/gurupak/mail-lab-subscribers@v1.2
    ```
 
-   This file is in `.gitignore`, so it stays on your computer. If you skip this step, the guard only allows `@resend.dev` test addresses.
+   This puts a `maillab` program on your PATH. Check it with `uv tool list`. If `maillab` is missing, the send guard blocks every Resend call.
 
 3. **Start the Resend emulator** in its own terminal:
 
    ```bash
-   npx emulate start --service resend
+   npx emulate@0.12.3 start --service resend --seed practice-server.yaml
    ```
 
-   It runs a pretend Resend server at `http://localhost:4000`. The terminal stays quiet when email arrives. To see what was sent, open **http://localhost:4000/inbox**.
+   It runs a pretend Resend server at `http://localhost:4000`. It only accepts the addresses listed in `practice-server.yaml` (`delivered@resend.dev` and `you@example.com`). Anything else gets a `403`, even if the send guard allowed it. To add a test address, list it there and restart the server. The terminal stays quiet when email arrives. To see what was sent, open **http://localhost:4000/inbox**.
 
 4. **Open Claude Code** in the repo folder:
 
@@ -90,22 +89,28 @@ To send for real, set your own `RESEND_API_KEY` **and** set `RESEND_BASE_URL=htt
 
 It's a `PreToolUse` hook, set up in `.claude/settings.json`. It runs before every Resend tool call that Claude makes:
 
-- **`send-email` and `send-batch-emails`:** every address in to, cc and bcc must end in `@resend.dev` or match `MY_EMAIL`. If one doesn't, the guard blocks the send and names the address.
 - **`send-broadcast`, `create-automation`, `send-inbox-draft` and `send-new-inbox-email`:** always blocked, because they can reach whole lists of people.
-- **Everything else** (reading, listing): allowed.
-- **If the guard can't read the call, or crashes:** it blocks instead of allowing.
+- **Everything else** goes to `maillab guard`, and its answer decides. For `send-email` and `send-batch-emails`, every address in to, cc and bcc must end in `@example.com` or `@resend.dev`. If one doesn't, the send is blocked and the address is named. Reading and listing are allowed.
+- **If the guard can't read the call, can't run Maillab, or Maillab doesn't give a clear yes or no within 15 seconds:** it blocks instead of allowing.
 
 A blocked send looks like this:
 
 ```
-Send guard blocked this: "marcus.reed@example.com" is not allowed.
-Only @resend.dev test addresses and you@example.com may receive email.
+Send guard blocked this: someone@gmail.com is not at @example.com or @resend.dev, so it will not be sent to.
 ```
 
 **Limits:**
 - It only checks Resend tool calls made through Claude Code. A script you run yourself, a `curl` command or the Resend dashboard goes around it.
 - `forward-inbox-thread-email`, `reply-to-inbox-thread-email` and `send-event` are not checked yet.
 - If Node is missing or the script file is deleted, the hook can't run, and the call goes ahead.
+
+The practice server is a third guard behind this one: it refuses any address not in `practice-server.yaml`.
+
+## The email check
+
+A `PostToolUse` hook, also in `.claude/settings.json`. After Claude writes or edits an email under `campaigns/` (a `.md` file in an `emails/` folder), it runs `maillab check` on it. If Maillab finds problems, Claude sees them and can fix the email.
+
+Maillab checks the subject and preview length, the `{{first_name}}` greeting, the links (one main link, plus one smaller link to the same URL), the footer, and the words "guaranteed", "risk-free" and "100%". Run it yourself with `maillab check <file>`.
 
 ## Useful commands in Claude Code
 
