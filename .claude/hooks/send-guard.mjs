@@ -5,15 +5,17 @@
 // Exit 0 lets the call go ahead. Exit 2 blocks it, and the message we print
 // to standard error is shown to Claude as the reason.
 //
-// Rules:
-// - send-email, send-batch-emails: every to/cc/bcc address must end in
-//   @resend.dev or match MY_EMAIL (set in .claude/settings.local.json).
-// - send-broadcast, create-automation, send-inbox-draft, send-new-inbox-email:
-//   always blocked, because they can reach whole lists of people.
-// - Anything else: allowed.
+// Who may receive email is decided by Maillab's guard ("maillab guard"),
+// which allows only @example.com and @resend.dev addresses. This script
+// passes the tool call to it and uses its answer.
 //
-// If something looks wrong (bad JSON, missing addresses), we block. A guard
-// that fails open is not a guard.
+// On top of that, a few tools that can reach whole lists of people are
+// always blocked here, because maillab guard does not check them.
+//
+// If anything goes wrong (bad JSON, maillab missing, crashing or giving an
+// answer other than 0 or 2), we block. A guard that fails open is not a guard.
+
+import { spawnSync } from "node:child_process";
 
 const ALWAYS_BLOCKED = new Set([
   "send-broadcast",
@@ -22,8 +24,6 @@ const ALWAYS_BLOCKED = new Set([
   "send-new-inbox-email",
 ]);
 
-const CHECKED = new Set(["send-email", "send-batch-emails"]);
-
 function block(reason) {
   process.stderr.write(`Send guard blocked this: ${reason}\n`);
   process.exit(2);
@@ -31,51 +31,6 @@ function block(reason) {
 
 function allow() {
   process.exit(0);
-}
-
-// "Name <a@b.com>" -> "a@b.com", trimmed and lower-cased.
-function normalize(address) {
-  let s = String(address).trim();
-  const angle = s.match(/<([^>]*)>/);
-  if (angle) s = angle[1].trim();
-  return s.toLowerCase();
-}
-
-// to/cc/bcc can be one string or a list of strings.
-function asList(value) {
-  if (value === undefined || value === null) return [];
-  return Array.isArray(value) ? value : [value];
-}
-
-function isAllowed(address, myEmail) {
-  const addr = normalize(address);
-  // Exactly one "@", so tricks like "x@resend.dev@other.com" don't pass.
-  if (addr.split("@").length !== 2) return false;
-  if (addr.endsWith("@resend.dev")) return true;
-  return myEmail !== "" && addr === myEmail;
-}
-
-function checkEmail(email, myEmail) {
-  if (!email || typeof email !== "object") {
-    block("could not read the email's recipients.");
-  }
-  const addresses = [
-    ...asList(email.to),
-    ...asList(email.cc),
-    ...asList(email.bcc),
-  ];
-  if (addresses.length === 0) {
-    block("no recipients found, so I can't check them.");
-  }
-  for (const address of addresses) {
-    if (!isAllowed(address, myEmail)) {
-      block(
-        `"${address}" is not allowed. Only @resend.dev test addresses` +
-          (myEmail ? ` and ${myEmail}` : "") +
-          " may receive email.",
-      );
-    }
-  }
 }
 
 // Any exit code other than 0 or 2 lets the tool call go ahead. So if this
@@ -99,28 +54,34 @@ process.stdin.on("end", () => {
     block("could not read the tool call.");
   }
 
-  // "mcp__resend__send-email" -> "send-email"
+  // "mcp__resend__send-broadcast" -> "send-broadcast"
   const toolName = String(call.tool_name ?? "");
   if (toolName === "") block("the tool call has no tool name, so I can't check it.");
   const tool = toolName.split("__").pop();
-  const input = call.tool_input ?? {};
-  const myEmail = normalize(process.env.MY_EMAIL ?? "");
 
   if (ALWAYS_BLOCKED.has(tool)) {
     block(`${tool} can reach whole lists of people, so it is never allowed here.`);
   }
 
-  if (!CHECKED.has(tool)) allow();
+  // Let Maillab's guard decide.
+  const result = spawnSync("maillab", ["guard"], {
+    input: raw,
+    encoding: "utf8",
+    timeout: 15000,
+  });
 
-  if (tool === "send-email") {
-    checkEmail(input, myEmail);
-  } else {
-    // send-batch-emails: check every email in the batch.
-    if (!Array.isArray(input.emails) || input.emails.length === 0) {
-      block("could not read the list of emails in the batch.");
-    }
-    for (const email of input.emails) checkEmail(email, myEmail);
+  if (result.error) {
+    block(`could not run "maillab guard" (${result.error.message}). Is Maillab installed?`);
   }
 
-  allow();
+  const said = `${result.stderr ?? ""}${result.stdout ?? ""}`.trim();
+
+  if (result.status === 0) allow();
+  if (result.status === 2) block(said || "maillab guard refused it.");
+
+  block(
+    `maillab guard did not give a clear answer (exit ${result.status ?? result.signal})` +
+      (said ? `: ${said}` : "") +
+      ", so the call was stopped to be safe.",
+  );
 });
