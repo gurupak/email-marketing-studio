@@ -1,0 +1,12 @@
+# Seed file for the local Resend practice server (the third guard).
+#
+# Start it with:
+#   npx emulate@0.12.3 start --service resend --seed practice-server.yaml
+#
+# The server accepts a send only if every to, cc and bcc address is listed
+# below. Anything else gets "403 validation_error" and no email is created.
+# Entries are exact addresses: no wildcards, no whole domains.
+resend:
+  allowlist:
+    - delivered@resend.dev
+    - you@example.com
